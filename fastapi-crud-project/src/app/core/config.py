@@ -13,9 +13,11 @@ Responsibilities:
 """
 
 from functools import lru_cache
-from typing import Literal
+from pathlib import Path
+from typing import Literal, Self
+from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -105,12 +107,79 @@ class Settings(BaseSettings):
 
         return value
 
+    @field_validator("DATABASE_URL", "REDIS_URL")
+    @classmethod
+    def validate_service_urls(
+        cls,
+        value: SecretStr,
+        info: ValidationInfo,
+    ) -> SecretStr:
+        raw_value = value.get_secret_value()
+        parsed = urlparse(raw_value)
+
+        if info.field_name == "DATABASE_URL":
+            if parsed.scheme != "postgresql+asyncpg" or not parsed.hostname:
+                raise ValueError(
+                    "DATABASE_URL must use the postgresql+asyncpg scheme"
+                )
+
+        if info.field_name == "REDIS_URL":
+            if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
+                raise ValueError(
+                    "REDIS_URL must use the redis or rediss scheme"
+                )
+
+        return value
+
+    @field_validator("ALGORITHM")
+    @classmethod
+    def validate_algorithm(cls, value: str) -> str:
+        allowed_algorithms = {"HS256", "HS384", "HS512"}
+
+        if value not in allowed_algorithms:
+            raise ValueError(
+                f"ALGORITHM must be one of {sorted(allowed_algorithms)}"
+            )
+
+        return value
+
+    @field_validator("SENTRY_DSN")
+    @classmethod
+    def validate_sentry_dsn(cls, value: str) -> str:
+        if not value:
+            return value
+
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("SENTRY_DSN must be empty or a valid HTTP(S) URL")
+
+        return value
+
+    @model_validator(mode="after")
+    def validate_environment(self) -> Self:
+        secret_key = self.SECRET_KEY.get_secret_value()
+
+        if (
+            not secret_key
+            or secret_key.upper().startswith("CHANGE_ME")
+            or secret_key == "YOUR_NEW_SECRET_KEY"
+        ):
+            raise ValueError("SECRET_KEY must be replaced with a real secret")
+
+        if len(secret_key) < 32:
+            raise ValueError("SECRET_KEY must contain at least 32 characters")
+
+        if self.APP_ENV == "production" and self.DEBUG:
+            raise ValueError("DEBUG must be false when APP_ENV is production")
+
+        return self
+
     # --------------------------------------------------------
     # PYDANTIC SETTINGS CONFIGURATION
     # --------------------------------------------------------
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", ".env.test"),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
@@ -123,10 +192,13 @@ class Settings(BaseSettings):
 # ============================================================
 
 @lru_cache(maxsize=1)
-def get_settings() -> Settings:
+def get_settings(env_file: str | Path | None = None) -> Settings:
     """Return cached application settings."""
 
-    return Settings()
+    if env_file is not None:
+        return Settings(_env_file=env_file)  # type: ignore[call-arg]
+
+    return Settings()  # type: ignore[call-arg]
 
 
 settings = get_settings()

@@ -15,32 +15,25 @@ import asyncio
 import logging
 import time
 import uuid
-
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
 import sentry_sdk
 import structlog
-
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
-
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     Counter,
     Histogram,
     generate_latest,
 )
-
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
-
 from sqlalchemy import text
-
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import settings
-
 
 # ============================================================
 # 1. CONFIGURATION
@@ -69,7 +62,7 @@ HEALTH_CHECK_TIMEOUT = settings.HEALTH_CHECK_TIMEOUT
 def configure_logging() -> None:
     """Configure structured JSON logging."""
 
-    shared_processors = [
+    shared_processors: list[Any] = [
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
@@ -192,7 +185,7 @@ class RequestContextMiddleware:
         # Exclude metrics scraping from application metrics.
         track_metrics = raw_path != "/metrics"
 
-        async def send_wrapper(message: dict[str, Any]) -> None:
+        async def send_wrapper(message: MutableMapping[str, Any]) -> None:
             nonlocal status_code
 
             if message["type"] == "http.response.start":
@@ -286,7 +279,7 @@ class RequestContextMiddleware:
 # ============================================================
 
 async def check_postgresql(
-    db_session_factory: Callable | None,
+    db_session_factory: Callable[..., Any] | None,
 ) -> dict[str, str]:
 
     if db_session_factory is None:
@@ -338,7 +331,7 @@ async def check_redis(
 # ============================================================
 
 async def run_health_check(
-    check: Callable,
+    check: Callable[..., Awaitable[dict[str, str]]],
     *args: Any,
 ) -> dict[str, str]:
 
@@ -348,7 +341,7 @@ async def run_health_check(
             timeout=HEALTH_CHECK_TIMEOUT,
         )
 
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning(
             "Health check timed out",
             check=check.__name__,
@@ -393,7 +386,6 @@ def configure_error_monitoring() -> None:
             FastApiIntegration(),
         ],
         traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE,
-        send_default_pii=False,
     )
 
     logger.info(
@@ -409,7 +401,7 @@ def configure_error_monitoring() -> None:
 
 def configure_observability(
     app: FastAPI,
-    db_session_factory: Callable | None = None,
+    db_session_factory: Callable[..., Any] | None = None,
     redis_client: Any | None = None,
 ) -> None:
     """
